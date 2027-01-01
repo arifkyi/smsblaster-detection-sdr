@@ -1,463 +1,259 @@
 <p align="center">
-  <img src="SDR%20Signal%20Hunt%20Over%20Cyber%20City.png" alt="smsblaster-detection-sdr" width="100%">
+  <img src="Telecom%20Signal%20Detection%20Banner.png" alt="smsblaster-detection-signaling" width="100%">
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/license-MIT-blue" alt="license MIT">
-  <img src="https://img.shields.io/badge/python-3.8%2B-blue?logo=python&logoColor=white" alt="python 3.8+">
-  <img src="https://img.shields.io/badge/shell-bash-green?logo=gnubash&logoColor=white" alt="shell bash">
-  <img src="https://img.shields.io/badge/platform-Linux-lightgrey" alt="platform Linux">
-  <a href="https://www.youtube.com/@RifkyTheCyber"><img src="https://img.shields.io/badge/YouTube-Rifky%20The%20Cyber-red?logo=youtube&logoColor=white" alt="YouTube Rifky The Cyber"></a>
+  <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT">
+  <img src="https://img.shields.io/badge/python-3.8%2B-blue.svg?logo=python&logoColor=white" alt="Python 3.8+">
+  <img src="https://img.shields.io/badge/shell-bash-green.svg?logo=gnubash&logoColor=white" alt="Shell: Bash">
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey.svg" alt="Platform: macOS | Linux">
+  <a href="https://www.youtube.com/@RifkyTheCyber"><img src="https://img.shields.io/badge/YouTube-Rifky%20The%20Cyber-red.svg" alt="YouTube: Rifky The Cyber"></a>
 </p>
 
-# smsblaster-detection-sdr
+# smsblaster-detection-signaling
 
-Receive-only fake-BTS / SMS-blaster detector for LTE downlink, built on srsRAN
-`cell_search` with a USRP B210 (or LibreSDR). It learns a baseline of the real
-cells around you, then watches continuously and alarms on anything that does
-not belong: a new cell, a sudden power spike, a cell on a known channel with
-the wrong identity. A web dashboard shows live state and hands you an EARFCN
-plus downlink frequency to tune a Yagi for direction finding, and can trigger a
-smart-plug siren on a critical alert.
+Phone-based SMS blaster / fake BTS (IMSI catcher) detection at the **signaling layer**, no heavy SDR required on the detection side.
 
-It is receive-only. It measures and decodes the downlink only. It never
-transmits.
+It reads the control-plane GSMTAP that [**SCAT**](https://github.com/fgsect/scat) emits from a rooted Qualcomm phone, lets **tshark** do the LTE RRC/NAS decoding, and alerts on the fingerprints a rogue base station leaves behind: reject causes, TAC and cell-identity anomalies, 2G/3G downgrades, repeated IMSI/IMEI identity requests (harvesting), and serving-cell RSRP spikes. An optional siren hook sounds a physical alarm (TP-Link smart plug) on CRIT.
 
 > **YouTube:** https://www.youtube.com/@RifkyTheCyber
-> **Video walkthrough:** https://www.youtube.com/@RifkyTheCyber  *(placeholder, will be replaced with the specific video link)*
+> **Video walkthrough:** https://youtu.be/utow-YUMqOU
 
-This is the SDR / over-the-air counterpart to
-[**smsblaster-detection-signaling**](https://github.com/arifkyi/smsblaster-detection-signaling),
-which detects the same threat from a rooted phone at the signaling layer. See
-*Limitations* below for how the two compare.
+[![SMS Blaster Detection: Android Phone, Even on 5G NSA](https://img.youtube.com/vi/utow-YUMqOU/maxresdefault.jpg)](https://youtu.be/utow-YUMqOU)
 
 ---
 
-## How it works
+## What it detects
 
-**Learn** runs `cell_search -b <band>` across each ticked band, a few passes,
-and keeps only cells that appear in at least N of the passes. Decode junk is
-dropped two ways: a PRB sanity filter removes non-standard bandwidths (e.g. the
-150-PRB artifact a strong cell produces), and the N-of-M confirmation drops any
-identity that does not repeat across passes. Confirmed cells, with averaged PSS
-power, are written to `baseline_cells.json`.
-
-**Monitor** re-scans continuously:
-- narrow `-s/-e` track windows around each known cell, every cycle, to catch
-  power / PCI / PRB changes
-- a slower full-band discovery sweep to catch brand-new EARFCNs, including on
-  bands that were empty at learn. A newly found cell is promoted to a track
-  window and confirmed over the next cycles before it alarms.
-
-Anomalies latch on the dashboard until you acknowledge them.
-
-### Anomaly types and severity
-
-Severity is driven by **power**, not just by which identity bucket a cell falls
-in. An *unexpected* cell (a brand-new EARFCN, or a new PCI on a known EARFCN)
-is escalated to **CRIT when it is strong** and left at **WARN when it is weak**.
-This is what catches a careless SMS blaster: it reuses a real channel with
-whatever PCI its config happens to hold and runs hot, so it overshadows the
-real cell and trips CRIT regardless of the PCI it uses. A weak unexpected cell
-(a distant tower the learn pass missed, or decode flicker) stays WARN.
-
-| Anomaly | Meaning | Severity |
+| Signal | Severity | Notes |
 |---|---|---|
-| NEW | unknown (EARFCN, PHYID) appears | CRIT if strong, WARN if weak |
-| PCI | known EARFCN, wrong/extra PHYID (impersonation on a real channel) | CRIT if strong, WARN if weak |
-| POWER | a known cell's PSS jumps > `power_delta_db` | CRIT |
-| PRB_PORTS | a known cell's bandwidth or antenna ports changed | WARN |
-| MISSING | a baseline cell is no longer seen this cycle | WARN |
+| New PLMN / TAC / Cell ID / EARFCN | INFO (baseline) / WARN (new) | identity tracking |
+| TAC = 0 | CRIT | reserved/invalid TAC in SIB1 |
+| Low TAC (lab-like) | tag on the line | e.g. TAC 7; real macro TACs are large |
+| NAS reject causes 7, 11-15 | CRIT | steering / downgrade causes |
+| Repeated reject (same cause) | CRIT | sliding window counter |
+| 2G / 3G redirect (Connection Release) | CRIT | classic blaster downgrade |
+| Repeated IMSI / IMEI identity request | WARN then CRIT | IMSI harvesting |
+| Serving RSRP spike | WARN / CRIT | fake BTS out-powering the real cell |
 
-"Strong" means either loud in absolute terms (PSS at or above `overshadow_dbm`,
-good for an empty EARFCN with no real cell to compare against) or loud relative
-to the real cell on that EARFCN (within `overshadow_margin_db` of it, or
-louder). The relative check also needs the cell to be at or above
-`crit_floor_dbm`, so faint neighbour cells and side-lock ghosts on busy EARFCNs
-stay WARN while a blaster, which has to be loud to capture phones, still goes
-CRIT. The siren fires only on **CRIT**.
+Every alert line is tagged with the current `EARFCN:<n>` so you can read the frequency off the screen and feed it to a direction-finding rig.
+
+---
+
+## Repository layout
+
+```
+smsblaster-detection-signaling/
+├── smsblaster_detection_signaling.py   # the detector (reads GSMTAP via tshark)
+├── siren_hook.sh                       # optional siren trigger (--alert-cmd target)
+├── Tplinkcomprehensivescript.py        # TP-Link HS100/HS110 LAN control (on/off/toggle/sysinfo)
+└── README.md
+```
+
+`smsblaster_siren.latch` is created automatically by the siren hook at runtime (in the same folder). It is not a source file; delete it with `--reset`.
+
+**Pre-setup assumption:** keep all three scripts in one directory. The siren hook resolves both the TP-Link script and its latch file relative to its own location, so nothing breaks when you move the folder, as long as the three files stay together.
 
 ---
 
 ## Requirements
 
-- srsRAN 4G built, with `cell_search` at the path in `bts_config.py`
-- UHD + a USRP B210 (first-class) or LibreSDR (needs its `fpga=` image path)
-- Python 3.9+ and Flask (`pip install -r requirements.txt`)
+- A **rooted Qualcomm** phone with the diagnostic port exposed over USB
+- **SCAT** running and emitting GSMTAP (default: `127.0.0.1:4729`)
+- **Wireshark / tshark** 2.6+ (the detector drives tshark; it auto-finds a working one and falls back to the Wireshark.app bundle on macOS)
+- **Python 3**
+- (optional) a TP-Link HS100/HS110 smart plug on the LAN for the siren
 
-TDD bands (B40 etc.) decode on a stock srsRAN build, confirmed on hardware.
-HackRF and RTL-SDR are not supported for this mode (decode reliability and
-frequency range).
-
-### Antenna ports (B210 / LibreSDR)
-
-| Role | Port |
-|---|---|
-| Detector (cell_search, RX only) | **RX2 A** |
-| Fake BTS (srsENB, TX) | **TX/RX A** |
-
-Either SDR can play either role (the shipped config uses the LibreSDR as
-detector and the USRP as the fake; swap `enabled` in `RADIOS` to reverse it).
-cell_search receives on channel A, default antenna RX2, confirm by scanning a
-known-strong cell and checking it is found. srsENB also opens an RX channel for
-uplink on RX2 A, but you do not need an antenna there for detection.
+The detector itself needs **no SDR**. The SDR is only for running your own test cell on the bench, or later for direction-finding.
 
 ---
 
-## Run
+## Quick start
 
-1. Edit `bts_config.py`: set `engine` to `cell_search`, confirm the radio
-   serial, gain, and (LibreSDR only) the absolute `fpga=` path on this box.
-2. Start it (with your venv active):
+**1. Start SCAT** (it sends GSMTAP to loopback and prints text). Your USB address and interface are device-specific:
+```
+sudo scat -t qc -u -a <BUS>:<DEV> -i <IFACE>
+# <BUS>:<DEV>  from `lsusb`  (e.g. 020:002)
+# <IFACE>      the diagnostic interface number for your phone (often 0 or 2)
+# example:     sudo scat -t qc -u -a 020:002 -i 0
+```
 
-   ```
-   python3 bts_app.py
-   ```
+**2. Run the detector** on the loopback. macOS loopback is `lo0` (Linux is `lo`).
 
-3. Open the dashboard from any device on the LAN:
+Plain (good for a first demo):
+```
+sudo python3 smsblaster_detection_signaling.py --iface lo0 \
+  --tshark /Applications/Wireshark.app/Contents/MacOS/tshark
+```
 
-   ```
-   http://<this box IP>:8080
-   ```
+Recommended (tuned repeated-reject escalation):
+```
+sudo python3 smsblaster_detection_signaling.py --iface lo0 \
+  --tshark /Applications/Wireshark.app/Contents/MacOS/tshark \
+  --reject-count 2 --reject-window 300
+```
 
-Tick the bands, click **Learn baseline**, wait for it to finish, then
-**Start monitor**. Monitor runs from a saved `baseline_cells.json` without
-re-learning, so Stop/Start monitor as often as you like; only click Learn when
-you want a fresh reference.
+With the siren (sounds on CRIT):
+```
+sudo python3 smsblaster_detection_signaling.py --iface lo0 \
+  --tshark /Applications/Wireshark.app/Contents/MacOS/tshark \
+  --reject-count 2 --reject-window 300 \
+  --alert-cmd ./siren_hook.sh
+```
 
-> Run `bts_app.py` locally on the box, or in `tmux`/`screen` over SSH. A plain
-> SSH session that drops will send SIGHUP and kill the server mid-scan.
+Offline (replay a saved capture instead of live):
+```
+python3 smsblaster_detection_signaling.py --pcap mycapture.pcapng \
+  --tshark /Applications/Wireshark.app/Contents/MacOS/tshark
+```
 
-### Testing with no hardware
-
-Set `engine` to `sim`. It synthesizes cells (stable ones plus decode noise) so
-you can exercise the whole pipeline and the UI with no radio. In sim mode the
-dashboard shows a **Sim test - inject fake BTS** panel to make a strong cell
-appear and watch it alarm. It defaults to a same-EARFCN fake on one of the sim's
-baseline cells (B3 1700, PCI 1), so the next track scan raises CRIT within
-seconds, mid-monitor. A fake on an EARFCN outside the baseline (e.g. an empty
-band) is only found by the discovery sweep, so inject it before Start monitor
-with that band ticked and discovery on. The **Active fakes** line shows what is
-injected; **Clear** removes it.
-
-The sim keeps its own baseline in `baseline_sim.json`, separate from the
-real-hardware `baseline_cells.json`. Switching `engine` back and forth never
-mixes or overwrites them; learn once in each mode.
+> On macOS, pass `--tshark` explicitly. A broken `/usr/local/bin/tshark` (missing `libwireshark` dylib) is common; pointing at `/Applications/Wireshark.app/Contents/MacOS/tshark` avoids it. Under `sudo`, shell aliases do not apply, which is the other reason to pass the full path.
 
 ---
 
-## Quick test (real hardware, cell_search)
+## Detection modes: first-sighting vs expected-value
 
-The fast path to a live test once srsRAN + UHD + the SDR are ready. Do the
-slow part (learn) once, up front, so monitoring itself is instant.
+The banner line `expected : (none - first-sighting mode)` tells you which identity mode is active.
 
-**1. Set these in `bts_config.py`:**
+### First-sighting mode (default, no `--expect-*` flags)
 
-```python
-"engine": "cell_search",   # real srsRAN on this box
-"gain_db": 45.0,           # dense-area value; raise in a quiet area
-"debounce_hits": 1,        # fire on the first detection (snappy)
-"discovery_every_s": 1800, # full sweep every 30 min, fast track cycles between
-"crit_floor_dbm": -47.0,   # relative overshadow is CRIT only at/above this
+The detector does not know what your real cell should be. It takes the **first value it sees** for each of PLMN, TAC, Cell ID, EARFCN as the **baseline** (`[INFO]`), then flags every genuinely new value afterwards as `[WARN] ... (not seen before)`. It is cataloguing as it goes.
+
+**When does the baseline `[INFO]` get written?** As soon as the first SIB1 carrying that field crosses the loopback, usually within a second or two of a cell being read. If the phone is idle and only **paging** is flowing (no SIB1), the baseline waits until a SIB1 appears. That is why a freshly started run can sit quiet for a moment before the four INFO lines print: it has not seen a SIB1 yet, only paging.
+
+Note: first-sighting trusts whatever comes first. If your fake BTS is the first cell seen, it becomes the "normal" baseline and the real network gets flagged as new. For hunting a known environment, use expected-value mode.
+
+### Expected-value mode (`--expect-*` flags)
+
+Tell it what the cell **should** be, and anything that differs fires `[CRIT] ... MISMATCH` immediately, no baseline step:
+```
+sudo python3 smsblaster_detection_signaling.py --iface lo0 \
+  --tshark /Applications/Wireshark.app/Contents/MacOS/tshark \
+  --expect-mcc_mnc 001/01 --expect-tac 0x0007 --expect-earfcn 3000
 ```
 
-`discovery_every_s` must be **longer than one full sweep** of your ticked bands
-(B3 at `nof_frames` 20 takes about 12 to 13 minutes). Monitor runs two kinds of
-scan: a fast track scan of the EARFCNs around your baseline cells every cycle,
-and a slow full-band discovery sweep on this timer. If the timer is shorter than
-the sweep, every cycle becomes a full sweep and a fake on a known EARFCN is only
-caught once per sweep. At 1800, cycle 1 is a full sweep, then cycles take under
-a minute until the next sweep 30 minutes later.
-
-The **Discovery sweep** toggle on the dashboard (default from
-`discovery_enabled`) turns the sweep off entirely. Every cycle, including the
-first, is then a fast track scan. The trade-off: a fake on an EARFCN outside
-your baseline (an empty one, or an operator carrier the learn missed) is never
-seen. Leave it on unless your baseline covers every operator EARFCN at the site;
-use baseline-fill to add weak carriers the learn missed.
-
-`crit_floor_dbm` sets the minimum PSS for the "overshadows real cell" check to
-raise CRIT. Place it between the loudest false CRIT you see from neighbour cells
-and the level your test cell reaches at the detector antenna (for example,
-neighbours at -50 to -55 dBm and a test cell at -41 dBm: -47 works).
-
-**Pick the detector radio in `RADIOS`.** Set the detector you are using to
-`enabled: True` and the other to `enabled: False`. For a **LibreSDR** detector,
-set its absolute FPGA path (`"fpga": "/path/usrp_b210_fpga.bin"`) and confirm
-the file exists with `ls -la <that path>`; if the `fpga=` arg gives trouble,
-leave `fpga` empty and set `"cwd"` to the folder holding the `.bin`. A **USRP**
-uses the stock image, so leave its `fpga` empty. The detector's RX antenna goes
-on **RX2 A** either way. The disabled entry is the fake (srsENB) and is not run
-by this tool.
-
-**2. Start and open the dashboard:**
-
-```
-python3 bts_app.py
-```
-then `http://<this box IP>:8080`.
-
-**3. Secure the baseline (do this once, up front).** Tick your band (e.g.
-B3), click **Learn baseline**, wait for "learn done". This writes
-`baseline_cells.json`. Monitor runs from that file without re-learning, so you
-only pay the learn time once. Back it up:
-
-```
-cp baseline_cells.json baseline_cells.json.bak
-```
-
-If overload shows (scans crawl, garbage PCIs, the same cell under two PCIs),
-lower `gain_db` and re-learn. See *Tuning* below.
-
-**4. Start monitor.** With `debounce_hits: 1` an anomaly fires on the first
-detection, no waiting. Alerts appear at the end of each cycle, so the first
-results come after cycle 1's full sweep; later cycles are fast.
-
-**5. Trigger a fake.** Bring up your own test cell (srsENB) on a chosen EARFCN.
-On a real EARFCN it must out-power the real cell to be decoded (overshadow); on
-an empty EARFCN it fires a clean CRIT / NEW, but only the discovery sweep finds
-it, so it is caught within one `discovery_every_s` interval. Once found it is
-tracked every cycle. See *Detecting a fake BTS*.
-
-**6. Suppress / re-trigger.** **Acknowledge** clears and re-arms (and resets the
-siren). Fake off then on to trigger it again.
+> The reject / RSRP / redirect / IMSI-harvest detectors fire the same in **both** modes. The `--expect-*` flags only change how **identity** is reported (baseline-then-new vs matched-against-expected).
 
 ---
 
-## Tuning for your environment
+## Output format
 
-The defaults shipped here (`gain_db` 45, `nof_frames` 20) were tuned on a dense
-urban band 3 (Jakarta). Adjust for your site:
-
-- **Gain is the first thing to get right.** Too high in a dense area overloads
-  the front end: scans crawl (the radio stalls at every strong EARFCN) and
-  decodes turn to garbage (wrong PCIs, repeated PCI 0, the same cell reported
-  under two PCIs). If you see that, lower `gain_db` (dense city ~40-50, quiet
-  area higher). Healthy PSS readings land roughly -45 to -60 dBm; values pinned
-  near -15 to -20 across the band mean overload.
-- **Speed vs coverage.** A full dense band is slow (band 3 is ~749 EARFCNs). To
-  go faster, lower `nof_frames` (shorter dwell per EARFCN) and/or narrow the
-  sweep with `scan_ranges` (below). A full 2-pass band-3 learn at gain 45 /
-  nof_frames 20 takes roughly 15 minutes.
-- **Confirmation.** `learn_passes` 2 with `learn_min_seen` 2 (2-of-2) filters
-  flicker. Use 1 pass only for a quick look, and set `learn_min_seen` to 1 if
-  you do, or nothing qualifies and the baseline comes back empty.
-
-### scan_ranges (narrow a band)
-
-By default each ticked band is swept in full. To sweep only part of a band,
-add a `scan_ranges` entry mapping the band to a `(start_earfcn, end_earfcn)`
-window. It applies to both learn and the discovery sweep.
-
-```python
-"scan_ranges": {3: (1300, 1500)},   # only EARFCN 1300-1500 on band 3
+```
+timestamp   [SEVERITY]  event-type            detail ...   EARFCN:<n>
 ```
 
-Narrowing is the main dial for a fast check: scan the slice around the cells you
-care about instead of the whole band. Leave it out (or empty) for full sweeps.
+Example:
+```
+16:06:56  [WARN] new PLMN               901 [multi-PLMN SIB, 15 digits] (not seen before)  EARFCN:3000
+```
+
+- **timestamp** - the packet's capture time (HH:MM:SS, local), not when it printed.
+- **SEVERITY** - `INFO` (baseline), `WARN` (notable), `CRIT` (threat).
+- **event-type** - `new PLMN`, `new TAC`, `RSRP spike`, `TAU Reject`, `Identity Request`, `2G/3G Redirect`, etc.
+- **detail** - the specifics; may include a value, a marker like `[SUSPICIOUS: low TAC, lab-like]`, a counter tally `[2 in 300s, 2 total]`, or a note.
+- **EARFCN:\<n\>** - the current serving EARFCN, tagged on every line for direction-finding handoff.
 
 ---
 
-## Detecting a fake BTS (bench method)
+## Full argument reference
 
-A fake on a **real** EARFCN competes with the real cell. cell_search reports
-only the strongest cell per EARFCN, so the fake must *dominate* the real one at
-your detector antenna to be decoded and flagged. Two consequences:
+| Argument | Default | What it does | Example |
+|---|---|---|---|
+| `--iface <if>` | (required*) | Live capture interface. macOS loopback = `lo0`, Linux = `lo`. | `--iface lo0` |
+| `--pcap <file>` | (required*) | Offline mode: replay a saved capture instead of live. | `--pcap test.pcapng` |
+| `--tshark <path>` | auto-detect | Path to a working tshark. Recommended on macOS. | `--tshark /Applications/Wireshark.app/Contents/MacOS/tshark` |
+| `--expect-mcc_mnc <m/n>` | none | Expected PLMN; mismatch fires CRIT. | `--expect-mcc_mnc 001/01` |
+| `--expect-tac <t>` | none | Expected TAC (decimal or `0xHEX`); mismatch fires CRIT. | `--expect-tac 0x0007` |
+| `--expect-earfcn <n>` | none | Expected EARFCN; mismatch fires CRIT. | `--expect-earfcn 3000` |
+| `--expect-eci <n>` | none | Expected Cell ID (ECI); mismatch fires CRIT. | `--expect-eci 1234567` |
+| `--reject-count <n>` | 5 | Repeated rejects of one cause within the window that escalate to CRIT. | `--reject-count 2` |
+| `--reject-window <s>` | 120 | Sliding window (seconds) for the repeated-reject counter. Also used for the IMSI-request counter. | `--reject-window 300` |
+| `--rsrp-jump <dB>` | 15 | Serving-RSRP jump vs recent average that flags WARN; CRIT at 1.5x. | `--rsrp-jump 20` |
+| `--no-rsrp` | off | Disable RSRP (MeasurementReport) power detection entirely. | `--no-rsrp` |
+| `--tac-min <n>` | 100 | TAC below this is tagged lab-like/suspicious (TAC 0 is always CRIT). | `--tac-min 100` |
+| `--imsi-count <n>` | 2 | Repeated IMSI/IMEI identity requests within the window that escalate to CRIT. | `--imsi-count 3` |
+| `--alert-cmd <path>` | none | Command run on every WARN/CRIT (the siren hook). | `--alert-cmd ./siren_hook.sh` |
+| `--debug` | off | Print the tshark command and its stderr. | `--debug` |
+| `--print-cmd` | off | Print the tshark command it would run, then exit. | `--print-cmd` |
 
-- Put an antenna on the fake's TX/RX A port (a bare connector radiates almost
-  nothing). At a few metres, enough tx_gain and the overshadow margin is large
-  and the CRIT is reliable; too small a margin (a few dB) and the lock flips
-  between fake and real cycle to cycle, so detection is intermittent.
-- For a clean, repeatable test, aim the fake at an **empty EARFCN** (one not in
-  your baseline). With no real cell to fight, the fake decodes every cycle and
-  fires a crisp CRIT / NEW.
+*`--iface` and `--pcap` are mutually exclusive; exactly one is required.
 
-**Note on live bands:** transmitting on an operator's live EARFCN radiates into
-licensed spectrum. Keep tests brief and low-power, use a cable with attenuation
-(>= 30 dB) between the two SDRs for a conducted test, or use spectrum you are
-authorised to transmit on.
+### Tuning notes
 
-### Suppress and re-trigger loop
-
-- **Acknowledge** (or **Acknowledge all**) clears the alert card, drops it from
-  tracking, and calls the siren hook's `--reset` (plug off, latch cleared). It
-  is the single action that both silences and re-arms.
-- After acknowledging, the same anomaly can fire fresh again. With the fake
-  still transmitting it re-confirms over the debounce window and re-latches; for
-  a clean re-trigger, stop the fake, let the card clear, then start it again.
-
----
-
-## Logs (optional)
-
-Off by default. Turn it on for a run with:
-
-```
-python3 bts_app.py --log
-```
-
-or set `"log_enabled": True` in `bts_config.py`. A **log on** chip appears in the
-dashboard header while it is active. Two daily files are written to `logs/`:
-
-`cellsearch_YYYY-MM-DD.log`, every cell_search run and exactly what it returned
-(rows the PRB filter rejected are marked `DROP`):
-
-```
-2026-11-02 15:26:41 RUN  /usr/src/.../cell_search -b 3 -s 1311 -e 1315 -g 45 -n 20 -a serial=...,fpga=...
-2026-11-02 15:26:48 CELL EARFCN=1313 PHYID=123 100 PRB 4 ports PSS=-46.1 dBm
-2026-11-02 15:26:48 CELL EARFCN=1313 PHYID=1    50 PRB 1 ports PSS=-44.7 dBm
-2026-11-02 15:26:48 END  2 cells, 7.2 s
-```
-
-`anomalies_YYYY-MM-DD.log`, what the detector concluded and what you did:
-
-```
-2026-11-02 15:16:40 START monitor, engine=cell_search, bands=3, baseline=... (6 cells), gain 45, discovery off, floor -47, margin 3
-2026-11-02 15:21:02 CRIT PCI     EARFCN=1313 PCI=1 PSS=-44.7 dBm  EARFCN 1313 expected PHYID 123, saw 1 [overshadows real cell ...]
-2026-11-02 15:21:02 SIREN fire
-2026-11-02 15:24:10 ACK  all, 4 alerts
-2026-11-02 15:31:50 STOP monitor, 7 cycles
-```
-
-Useful commands: `tail -f logs/anomalies_*.log`, `grep CRIT logs/anomalies_*.log`,
-`grep EARFCN=1313 logs/cellsearch_*.log`. Logs contain your radio serial, paths
-and the EARFCNs around you; review them before sharing. `logs/` is git-ignored.
-Sim mode writes only the anomalies log.
+- **Bench demo:** `--reject-count 2 --imsi-count 2` makes the siren trip readily on repeated events. Good for showing the alarm on camera.
+- **Field hunting:** raise `--reject-count` (e.g. 5+). Cause 10 (implicitly detached) is common on healthy networks, so a low count will cry wolf.
+- **RSRP:** the value comes from the RRC MeasurementReport serving cell, quantized to 1 dB. It only flows when the phone is in a connected state long enough for the network to configure measurements.
 
 ---
 
-## Siren (optional)
+## Siren hook (`siren_hook.sh`)
 
-Point `alert_cmd` in `bts_config.py` at the absolute path of `siren_hook.sh`,
-then arm the **Siren** toggle on the dashboard. On a confirmed **CRIT** the
-detector runs the hook with `SMSBLASTER_SEVERITY=CRIT`; the hook latches a
-TP-Link smart plug on (once per episode) and holds it until reset.
-Acknowledging the alert calls the hook's `--reset`. WARN never sounds it.
+Optional physical alarm via a TP-Link HS100/HS110 smart plug on the LAN (local port 9999, no cloud dependency). The detector fires it fire-and-forget on WARN/CRIT; a dead or unplugged siren never stalls detection.
 
-Both gates must be true: `alert_cmd` set in the config **and** the dashboard
-toggle armed. `alert_cmd` is config-only (it runs a command on the box, so it
-is not changeable from the web UI); arm/disarm is the live GUI toggle.
+**Behavior:**
+- Gates to **CRIT** by default (set `SIREN_ON=WARN` to also fire on WARN).
+- Sends an explicit **ON**, never toggle (idempotent, so repeats are harmless).
+- **Latches:** sounds once per episode, then holds until you `--reset`. This is deliberate, so a transient blaster that leaves does not auto-silence the alarm.
 
-Manual control of the hook:
+**Arm it:**
 ```
-SMSBLASTER_SEVERITY=CRIT ./siren_hook.sh   # fire (test)
-./siren_hook.sh --reset                    # silence + clear latch
+--alert-cmd ./siren_hook.sh
 ```
 
-`siren_hook.sh` and `Tplinkcomprehensivescript.py` are included. The plug is
-LAN-controlled (XOR cipher, local port 9999, no cloud); keep the detector and
-plug on the same trusted LAN.
+**Silence / acknowledge after an event** (use `sudo` because the detector ran under sudo, so the latch is root-owned):
+```
+sudo ./siren_hook.sh --reset
+```
 
-### Practical notes
+**Manual plug control** (test the plug independent of the hook):
+```
+python3 Tplinkcomprehensivescript.py <PLUG_IP> 1   # ON
+python3 Tplinkcomprehensivescript.py <PLUG_IP> 0   # OFF
+python3 Tplinkcomprehensivescript.py <PLUG_IP> 2   # TOGGLE
+python3 Tplinkcomprehensivescript.py <PLUG_IP> 3   # GET_SYSINFO
+```
 
-- The siren depends on the LAN. **Running the USRP on USB 3.0 emits noise
-  around 2.4 GHz and can knock out 2.4 GHz WiFi on the same box**, which drops
-  the plug link. Put the box on **wired ethernet** (or 5 GHz WiFi) for a stable
-  siren.
-- Keep the siren **disarmed** while setting up and testing (full detection still
-  shows on screen), and arm it only when you want the physical alarm.
-  Acknowledge to cut the sound. A flashing light on the plug is a quieter
-  alternative to a continuous siren.
+**Config (env vars or edit the top of the hook):**
 
----
-
-## Config reference (`bts_config.py`)
-
-| Key | Shipped | Meaning |
+| Variable | Default | Notes |
 |---|---|---|
-| engine | cell_search | `sim` for no-hardware testing |
-| cell_search_bin | /usr/src/... | path to the srsRAN cell_search binary |
-| gain_db | 45 | `-g`. Must match between learn and monitor. Lower in dense areas. |
-| nof_frames | 20 | `-n`. Lower = faster per EARFCN, slightly less decode reliability. |
-| learn_passes | 2 | sweeps per band during learn |
-| learn_min_seen | 2 | must appear in >= this many passes to enter the baseline |
-| power_delta_db | 6 | PSS rise over baseline (known cell) that counts as a spike |
-| overshadow_dbm | -30 | absolute level at/above which an unexpected cell is CRIT |
-| overshadow_margin_db | 3 | within this of the real cell on that EARFCN is also CRIT |
-| crit_floor_dbm | -47 | the relative (within-margin) CRIT also needs PSS at/above this; weaker stays WARN |
-| debounce_hits / window | 2 / 2 | confirmations needed before an alarm fires (N-of-M) |
-| missing_hits | 3 | cycles a baseline cell must be absent before MISSING fires (kept higher than debounce_hits so weak-cell flicker is not a false alarm) |
-| discovery_enabled | true | discovery sweep on/off (GUI toggle default); off = track scans only |
-| discovery_every_s | 1800 | seconds between full-band discovery sweeps; keep it longer than one sweep so track cycles stay fast |
-| monitor_track_guard | 2 | +/- EARFCN padding around each tracked cell |
-| baseline_path | baseline_cells.json | baseline file used with `engine: cell_search` |
-| sim_baseline_path | baseline_sim.json | baseline file used with `engine: sim` (kept separate) |
-| scan_ranges | (unset) | optional per-band `{band: (start, end)}` sweep limit |
-| host / port | 0.0.0.0 / 8080 | LAN-reachable web server |
-| alert_cmd | (path) | siren hook to run on CRIT; empty disables the hook |
-| log_enabled | false | write `logs/` files (same as `--log`) |
+| `SIREN_IP` | `192.168.1.3` | Plug IP on the LAN. |
+| `TPLINK` | same dir as the hook | Path to `Tplinkcomprehensivescript.py`. |
+| `SIREN_ON` | `CRIT` | `CRIT` or `WARN`. |
+| `SIREN_LATCH` | same dir as the hook | Latch file path. |
 
-`RADIOS` is a list; the app spawns one worker per enabled radio. It ships with
-one USRP B210 enabled and a LibreSDR entry disabled (enable both, with distinct
-serials, only for two-radio use on one box).
+**Path handling (important under sudo):** the detector runs as root, and root's `$HOME` is `/var/root`, not yours. So the hook resolves both the TP-Link script and the latch **relative to its own directory** (`SCRIPT_DIR`), which works the same with or without sudo. Keep the three scripts together and it just works. If you ever move the TP-Link script elsewhere, set `TPLINK` to an absolute path (a commented example line is kept in the hook for reference).
 
-Manual baseline-fill: add a known-good cell the scan missed via the dashboard
-form (EARFCN + PCI + band required; PRB / ports / PSS optional for tighter
-change-detection).
+> If you set `TPLINK` as a shell env var, note that plain `export TPLINK=...` does **not** survive `sudo` (sudo resets the environment). Either pass it inline, `sudo TPLINK=/abs/path python3 ...`, or rely on the same-directory default.
 
 ---
 
-## Limitations (and how this compares to an Android detector)
+## Limitations and false positives
 
-cell_search decodes down to the **MIB (PBCH)** only, not SIB1. So on LTE this
-tool gives you PHY-layer identity and power, and not network identity:
+Read this before trusting an alert. The tool surfaces signals; correlating them is still your job.
 
-- **No TAC, no Cell ID / eNB ID, no PLMN (MCC/MNC).** Those live in SIB1, which
-  this tool does not decode. An Android-based detector (reading the modem via a
-  NetMonster-type app) does see them, so it can say "this cell claims my
-  operator but with an unknown TAC/CID".
-- **No neighbour lists, no reject causes, no forced-downgrade visibility.** A
-  handset sees the signalling the network sends it; this is an RF-side observer,
-  so it infers from spectrum, not from attach/reject messages.
-
-What the SDR side does that a phone cannot:
-
-- **Sweeps the band independently of a SIM or modem**, so it sees cells your
-  phone would never camp on, and is not limited by chipset or carrier.
-- **PSS power per cell for direction finding** with a Yagi, which a phone does
-  not expose.
-- **No rooted phone or chipset quirks**; it is a measurement instrument.
-
-The two are complementary: Android reads the identity/signalling layer, the SDR
-reads the RF/power layer and does DF. Closing the TAC/CID gap on LTE is the
-SIB1 stage-2 decode on the roadmap.
-
----
-
-## Files
-
-| File | Role |
-|---|---|
-| `bts_common.py` | band plan, EARFCN math, cell_search parsing, decode filters, defaults |
-| `bts_scanner.py` | engine: learn, monitor, anomaly detection, overshadow gate, baseline, alert hook |
-| `bts_app.py` | Flask + SSE web server and control endpoints |
-| `static/bts.html` | dashboard |
-| `bts_config.py` | per-box profile: engine, radios, tunables |
-| `siren_hook.sh`, `Tplinkcomprehensivescript.py` | optional smart-plug siren |
-| `logs/` | created by `--log`: daily cell_search and anomaly logs (git-ignored) |
+- **Reject causes 14/15 are not unique to blasters.** A legitimate network rejects an unprovisioned or roaming-denied SIM (e.g. a foreign test eSIM) with the same causes. What makes it a blaster signal is the company it keeps: a reject on a new, unexpected cell, or alongside a 2G/3G downgrade.
+- **A single IMSI request can be legitimate** (genuine first attach, expired GUTI, roaming). The *repeated* request, especially with no authentication following, is the harvesting signal.
+- **A low TAC is suggestive, not proof.** It tags the line; it does not escalate on its own.
+- **RSRP is serving-cell, 1 dB buckets, event-driven.** It reflects what the phone is camped on, sampled in bursts, not a continuous precise measurement.
+- **Correlation is the real verdict.** A rogue cell usually shows several of these at once (low TAC + reject + IMSI request + RSRP spike on the same new cell). Reading them together is stronger than any single line. (Multi-signal correlation is on the roadmap.)
 
 ---
 
 ## Roadmap
 
-Global band set (add B20, B2, B4, B12, B13, B66, B71, B32 so the tool is
-usable worldwide, not only the current APAC-leaning plan), 2G/GSM engine
-(grgsm_scanner, which gives CID / LAC / MCC / MNC directly), SIB1 stage-2
-decode for TAC / eNB-ID / PLMN, adjacent-EARFCN collapse to merge one carrier's
-side-locks into a single baseline entry, an alert power floor to drop weak
-side-lock phantoms, live two-radio split, watch-trap manual entries, and
-web auth.
+- NAS + RRC null-cipher (EEA0) detection
+- Reject-plus-new-cell correlation into a single verdict
+- SIB6/7 reselection-priority downgrade detection
+- Incomplete-SIB detection
+- DF-target callout block + captured-IMSI display (masked)
+- EARFCN to MHz conversion (3GPP band table) for direct DF tuning
 
 ---
 
 ## Disclaimer
 
-For research and defensive detection only. This tool is receive-only and never
-transmits. Running your own test cell (fake BTS) to exercise it, however, does
-transmit on licensed spectrum and is regulated. Do it cabled and attenuated
-(>= 30 dB) or in a shielded environment, on a test PLMN with your own SIMs. Only
-sweep and detect on spectrum you are authorised to receive. You are responsible
-for complying with local law.
+For research and defensive detection only. Running your own test cell (fake BTS) transmits on licensed spectrum and is regulated. Do it cabled/attenuated or in a shielded environment, on a test PLMN with your own SIMs. You are responsible for complying with local law.
 
 ---
 
@@ -471,7 +267,7 @@ MIT. Add a `LICENSE` file to the repo for the badge above to link to.
 
 If this is useful to you, you can support the work:
 
-**[Support on Ko-fi](https://ko-fi.com/rifkythecyber)**
+**[☕ Support on Ko-fi](https://ko-fi.com/rifkythecyber)**
 
 Or scan the QR code below:
 
