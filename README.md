@@ -19,8 +19,6 @@ It reads the control-plane GSMTAP that [**SCAT**](https://github.com/fgsect/scat
 > **YouTube:** https://www.youtube.com/@RifkyTheCyber
 > **Video walkthrough:** https://youtu.be/utow-YUMqOU
 
-[![SMS Blaster Detection: Android Phone, Even on 5G NSA](https://img.youtube.com/vi/utow-YUMqOU/maxresdefault.jpg)](https://youtu.be/utow-YUMqOU)
-
 ---
 
 ## What it detects
