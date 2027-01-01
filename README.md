@@ -17,7 +17,7 @@ Phone-based SMS blaster / fake BTS (IMSI catcher) detection at the **signaling l
 It reads the control-plane GSMTAP that [**SCAT**](https://github.com/fgsect/scat) emits from a rooted Qualcomm phone, lets **tshark** do the LTE RRC/NAS decoding, and alerts on the fingerprints a rogue base station leaves behind: reject causes, TAC and cell-identity anomalies, 2G/3G downgrades, repeated IMSI/IMEI identity requests (harvesting), and serving-cell RSRP spikes. An optional siren hook sounds a physical alarm (TP-Link smart plug) on CRIT.
 
 > **YouTube:** https://www.youtube.com/@RifkyTheCyber
-> **Video walkthrough:** https://youtu.be/utow-YUMqOU
+> **Video walkthrough:** https://www.youtube.com/@RifkyTheCyber  *(placeholder, will be replaced with the specific video link)*
 
 ---
 
